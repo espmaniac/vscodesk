@@ -353,6 +353,38 @@ jobs:
           cat printed.txt
           exit 1
 
+      - name: Try the quick one in a terminal
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          (curl -fsSL "${SITE_URL}connect.py" | SERVER_PORT=8001 python3 -) > quick.txt 2>&1 &
+          for _ in $(seq 1 30); do
+            if grep -q '#connect=' quick.txt; then
+              echo 'It started'
+              exit 0
+            fi
+            sleep 1
+          done
+          cat quick.txt
+          exit 1
+
+      - name: Try the quick one in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:SERVER_PORT = 8001
+          $server = Start-Process powershell -ArgumentList '-NoProfile', '-Command', "irm $($env:SITE_URL)connect.py | python -" -RedirectStandardOutput quick.txt -RedirectStandardError problems.txt -NoNewWindow -PassThru
+          for ($i = 0; $i -lt 30; $i++) {
+            if (Select-String -Path quick.txt -Pattern '#connect=' -SimpleMatch -Quiet) {
+              Write-Host 'It started'
+              taskkill /pid $server.Id /t /f | Out-Null
+              exit 0
+            }
+            Start-Sleep -Seconds 1
+          }
+          Get-Content quick.txt, problems.txt
+          exit 1
+
       - name: Try it in Windows PowerShell
         if: runner.os == 'Windows'
         shell: powershell

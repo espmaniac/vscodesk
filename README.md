@@ -6,17 +6,29 @@ Files, terminals and tools are windows that you move, resize, dock and minimize 
 
 ### [Open VSCodesk](https://espmaniac.github.io/vscodesk/)
 
-It works right away, without installing anything. To use the files, terminals, git and extensions of your computer, connect it.
+It works right away, without installing anything, and has suggestions for TypeScript, JavaScript, HTML, CSS, JSON and Python. Connect your computer to use its files and terminals.
 
 ## Connect your computer
 
-Run one command. It installs a small server the first time, starts it, and prints a link that opens VSCodesk connected to your computer.
+Run one of these commands in the folder that you want to open. It prints a link that opens VSCodesk connected to your computer. Or choose **Connect to Computer** at the bottom left of the site, and enter the key that the command prints. The browser asks whether the site may reach devices on your network: allow it.
+
+### Quick: starts at once, with Python
+
+**macOS and Linux**, in a terminal:
+
+```sh
+curl -fsSL https://espmaniac.github.io/vscodesk/connect.py | python3 -
+```
 
 **Windows**, in PowerShell:
 
 ```powershell
-irm https://espmaniac.github.io/vscodesk/connect.ps1 | iex
+irm https://espmaniac.github.io/vscodesk/connect.py | python -
 ```
+
+One file of 29 KB, which needs Python 3.8 or newer and installs nothing.
+
+### Full: everything, with a server of about 80 MB
 
 **macOS and Linux**, in a terminal:
 
@@ -24,21 +36,43 @@ irm https://espmaniac.github.io/vscodesk/connect.ps1 | iex
 curl -fsSL https://espmaniac.github.io/vscodesk/connect.sh | sh
 ```
 
-Instead of opening the link, you can choose **Connect to Computer** at the bottom left of the site, and enter the key that the command prints. The browser asks whether the site may reach devices on your network: allow it.
+**Windows**, in PowerShell:
 
-Run the same command each time you want to connect. When the site has a new version, it brings the server of that version. Ctrl+C stops the server.
+```powershell
+irm https://espmaniac.github.io/vscodesk/connect.ps1 | iex
+```
 
-| System | Computers |
+It installs the server the first time, and again when the site has a new version. Nothing else is needed: the server brings its own Node.js.
+
+| | Quick | Full |
+|---|---|---|
+| Files, search, terminals | yes | yes |
+| Suggestions for TypeScript, HTML, CSS, JSON, Python | yes, in the browser | yes |
+| Suggestions for C and C++ | with clangd on the computer | yes, clangd offers to install itself |
+| Git, debugging | in the terminal | yes |
+| Extensions that run on the computer | no | yes, from [Open VSX](https://open-vsx.org) |
+
+The full server installs the extensions for C and C++, Python and ESLint in the background when you connect for the first time. You can uninstall them like others.
+
+| System | Full server for |
 |---|---|
 | Windows 10 (1803) and newer | x64, ARM64 |
 | macOS | Apple silicon, Intel |
 | Linux with glibc: Ubuntu, Debian, Fedora... | x64, ARM64 (Ubuntu 22.04, Debian 12 and newer) |
 
-Nothing else is needed: the server brings its own Node.js. It takes about 80 MB to download.
+Ctrl+C stops either server.
+
+### PlatformIO and Arduino
+
+For suggestions in a PlatformIO project, make the file that tells clangd about it, once and after you add libraries:
+
+```sh
+pio run -t compiledb
+```
 
 ## Other ways
 
-### Download it yourself
+### Download the full server yourself
 
 | | x64 | ARM64 |
 |---|---|---|
@@ -90,7 +124,8 @@ The fork is also an app for the desktop, which has to be built from the source: 
 
 - Your files and commands stay on your computer: the site is only files that GitHub Pages serves, and the browser talks to the server directly.
 - The server listens to your computer only, and takes connections from this site only, with a key that is new each time. Do not give the link or the key to anyone: with it, they could use your files and terminals.
-- To remove everything, delete the folder `.vscodesk` in your home folder.
+- The quick server leaves nothing behind. To remove the full one, delete the folder `.vscodesk` in your home folder.
+- Extensions come from Open VSX. Their signatures are not checked, so install only what you trust.
 
 ## How it is published
 
