@@ -107,7 +107,7 @@ jobs:
       - name: Check the site
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= pnpm exec playwright install --with-deps chromium
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= pnpm exec playwright-core install --with-deps chromium # the one that check.ts uses
           node site/check.ts
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
