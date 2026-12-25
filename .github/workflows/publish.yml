@@ -171,6 +171,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
+      # The build takes the signatures off the programs that it changes
+      - name: Find signtool
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          $signtool.DirectoryName >> $env:GITHUB_PATH
+
       - name: Build
         run: pnpm run gulp vscode-reh-${{ matrix.target }}-min
         env:
