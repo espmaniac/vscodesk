@@ -1,0 +1,209 @@
+# Builds the editor and its servers from one commit of the fork, checks them, and publishes them as the site of this repository
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit of espmaniac/vscode
+        default: main
+        required: true
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  SOURCE: espmaniac/vscode
+  ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+
+jobs:
+  # Site and servers have to be of the same commit, also when someone pushes to the branch in the meantime
+  version:
+    name: Find the commit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.find.outputs.commit }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+        run: |
+          commit="$(gh api "repos/$SOURCE/commits/$REF" --jq .sha)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Publishing https://github.com/$SOURCE/commit/$commit" >> "$GITHUB_STEP_SUMMARY"
+
+  linux:
+    name: Site and Linux server
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      NPM_ARCH: x64
+      VSCODE_ARCH: x64
+      npm_config_arch: x64
+    # The build puts what it makes beside the repository
+    defaults:
+      run:
+        shell: bash
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.SOURCE }}
+          ref: ${{ needs.version.outputs.commit }}
+          path: vscode
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: vscode/.nvmrc
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: vscode/package.json
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libx11-dev libx11-xcb-dev libxkbfile-dev libsecret-1-dev libkrb5-dev
+
+      - name: Install build dependencies
+        working-directory: vscode/build
+        run: pnpm install --frozen-lockfile
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Install dependencies
+        run: |
+          source ./build/azure-pipelines/linux/setup-env.sh
+          pnpm install --frozen-lockfile
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Build the editor
+        run: pnpm run gulp vscode-web-min
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Build the server
+        run: pnpm run gulp vscode-reh-linux-x64-min
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Put the site together
+        run: |
+          node site/pack.ts
+          node site/make.ts
+
+      - name: Check the site
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= pnpm exec playwright install --with-deps chromium
+          node site/check.ts
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: vscode/.build/site
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  mac:
+    name: Mac server
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      NPM_ARCH: arm64
+      VSCODE_ARCH: arm64
+      npm_config_arch: arm64
+    defaults:
+      run:
+        shell: bash
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.SOURCE }}
+          ref: ${{ needs.version.outputs.commit }}
+          path: vscode
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: vscode/.nvmrc
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: vscode/package.json
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --break-system-packages setuptools
+          (cd build && pnpm install --frozen-lockfile)
+          pnpm install --frozen-lockfile
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Build the server
+        run: pnpm run gulp vscode-reh-darwin-arm64-min
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Pack the server
+        run: node site/pack.ts
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: servers-mac
+          path: vscode/.build/site-servers
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job that may change the site
+  publish:
+    name: Publish
+    needs: [linux, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: site
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: servers-mac
+          path: site/servers
+
+      - name: Look at what is published
+        run: |
+          ls -l site/servers
+          test -f site/index.html && test -f site/connect.sh && test -f site/servers/linux-x64.tar.gz && test -f site/servers/darwin-arm64.tar.gz
+          du -sm site | tee /dev/stderr | awk '$1 > 1000 { print "GitHub Pages takes 1 GB at most"; exit 1 }'
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+          include-hidden-files: true
+
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
