@@ -1,5 +1,5 @@
-# Builds the editor and its servers from one commit of the fork, checks them, and publishes them: the servers as a release, from
-# where they download faster, and the editor as the site of this repository
+# Builds the editor and its servers from one commit of the fork, checks each server on its own system, and publishes them:
+# the servers as a release, from where they download faster, and the editor as the site of this repository
 name: Publish
 
 on:
@@ -9,15 +9,20 @@ on:
         description: Branch, tag or commit of espmaniac/vscode
         default: main
         required: true
+      publish:
+        description: Publish it, and not only build and check it
+        type: boolean
+        default: true
 
 concurrency:
-  group: publish
+  group: publish-${{ inputs.publish }}
   cancel-in-progress: false
 
 permissions: {}
 
 env:
   SOURCE: espmaniac/vscode
+  SITE_URL: https://espmaniac.github.io/vscodesk/
   ELECTRON_SKIP_BINARY_DOWNLOAD: 1
   PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
 
@@ -38,99 +43,66 @@ jobs:
         run: |
           commit="$(gh api "repos/$SOURCE/commits/$REF" --jq .sha)"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "Publishing https://github.com/$SOURCE/commit/$commit" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/$SOURCE/commit/$commit" >> "$GITHUB_STEP_SUMMARY"
 
-  linux:
-    name: Site and Linux server
+  site:
+    name: Site
     needs: version
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     permissions:
       contents: read
-    env:
-      NPM_ARCH: x64
-      VSCODE_ARCH: x64
-      npm_config_arch: x64
     # The build puts what it makes beside the repository
     defaults:
       run:
-        shell: bash
         working-directory: vscode
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.SOURCE }}
           ref: ${{ needs.version.outputs.commit }}
           path: vscode
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: vscode/.nvmrc
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: vscode/package.json
 
-      - name: Install system packages
+      - &linux-packages
+        name: Install system packages
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libx11-dev libx11-xcb-dev libxkbfile-dev libsecret-1-dev libkrb5-dev
 
-      - name: Install build dependencies
+      - &build-dependencies
+        name: Install build dependencies
         working-directory: vscode/build
         run: pnpm install --frozen-lockfile
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
       - name: Install dependencies
-        run: |
-          source ./build/azure-pipelines/linux/setup-env.sh
-          pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Build the editor
+      - name: Build
         run: pnpm run gulp vscode-web-min
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Build the server
-        run: pnpm run gulp vscode-reh-linux-x64-min
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Pack the server
-        run: node site/pack.ts
-
-      - name: Check that the packed server starts
-        run: |
-          mkdir "$RUNNER_TEMP/server"
-          tar -xzf .build/site-servers/*.tar.gz -C "$RUNNER_TEMP/server"
-          touch "$RUNNER_TEMP/started.txt"
-          HOME="$RUNNER_TEMP" "$RUNNER_TEMP/server/node" "$RUNNER_TEMP/server/site/start.ts" https://example.com/ > "$RUNNER_TEMP/started.txt" 2>&1 &
-          trap "kill $!" EXIT
-          for _ in $(seq 1 30); do
-            if grep -q '#connect=' "$RUNNER_TEMP/started.txt"; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo 'It did not start within 30 seconds'
-          exit 1
-
       - name: Put the site together
         env:
           SERVERS_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/server-${{ needs.version.outputs.commit }}
-        run: |
-          node site/make.ts
-          grep -qF "servers=\"$SERVERS_URL\"" .build/site/connect.sh
-
-      - name: Check the site
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD= pnpm exec playwright-core install --with-deps chromium # the one that check.ts uses
-          node site/check.ts
+        run: node site/make.ts
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -140,87 +112,144 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: servers-linux
-          path: vscode/.build/site-servers
-          if-no-files-found: error
-          retention-days: 1
-
-  mac:
-    name: Mac server
+  server:
+    name: Server for ${{ matrix.target }}
     needs: version
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: &systems
+          - { target: win32-x64, arch: x64, runner: windows-latest }
+          - { target: win32-arm64, arch: arm64, runner: windows-11-arm }
+          - { target: darwin-x64, arch: x64, runner: macos-15-intel }
+          - { target: darwin-arm64, arch: arm64, runner: macos-latest }
+          - { target: linux-x64, arch: x64, runner: ubuntu-latest }
+          - { target: linux-arm64, arch: arm64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
       contents: read
     env:
-      NPM_ARCH: arm64
-      VSCODE_ARCH: arm64
-      npm_config_arch: arm64
+      NPM_ARCH: ${{ matrix.arch }}
+      VSCODE_ARCH: ${{ matrix.arch }}
+      npm_config_arch: ${{ matrix.arch }}
+    defaults:
+      run:
+        working-directory: vscode
+    steps:
+      - *checkout
+      - *node
+      - *pnpm
+      - *linux-packages
+
+      - name: Install Python packages
+        if: runner.os == 'macOS'
+        run: python3 -m pip install --break-system-packages setuptools
+
+      - *build-dependencies
+
+      # With the libraries of an old Linux, so that the server runs on others too. They are for building on x64
+      - name: Install dependencies
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        run: |
+          source ./build/azure-pipelines/linux/setup-env.sh
+          pnpm install --frozen-lockfile
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # Patches the headers for the native modules, which has to be before they are installed
+      - name: Prepare the native modules
+        if: runner.os == 'Windows'
+        run: pnpm run preinstall
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Install dependencies
+        if: matrix.target != 'linux-x64'
+        run: pnpm install --frozen-lockfile
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Build
+        run: pnpm run gulp vscode-reh-${{ matrix.target }}-min
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Pack
+        run: node site/pack.ts
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-${{ matrix.target }}
+          path: vscode/.build/site-servers
+          if-no-files-found: error
+          retention-days: 1
+
+  # Connects the site to the packed server in a browser, and uses its files and its terminal
+  check:
+    name: Check on ${{ matrix.target }}
+    needs: [version, site, server]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *systems
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
     defaults:
       run:
         shell: bash
-        working-directory: vscode
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ env.SOURCE }}
           ref: ${{ needs.version.outputs.commit }}
           path: vscode
+          sparse-checkout: site
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: vscode/.nvmrc
+      - *node
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          package_json_file: vscode/package.json
+          name: site
+          path: vscode/.build/site
 
-      - name: Install dependencies
-        run: |
-          python3 -m pip install --break-system-packages setuptools
-          (cd build && pnpm install --frozen-lockfile)
-          pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server-${{ matrix.target }}
+          path: servers
+
+      - name: Unpack the server
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Build the server
-        run: pnpm run gulp vscode-reh-darwin-arm64-min
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Pack the server
-        run: node site/pack.ts
-
-      - name: Check that the packed server starts
+          TARGET: ${{ matrix.target }}
         run: |
-          mkdir "$RUNNER_TEMP/server"
-          tar -xzf .build/site-servers/*.tar.gz -C "$RUNNER_TEMP/server"
-          touch "$RUNNER_TEMP/started.txt"
-          HOME="$RUNNER_TEMP" "$RUNNER_TEMP/server/node" "$RUNNER_TEMP/server/site/start.ts" https://example.com/ > "$RUNNER_TEMP/started.txt" 2>&1 &
-          trap "kill $!" EXIT
-          for _ in $(seq 1 30); do
-            if grep -q '#connect=' "$RUNNER_TEMP/started.txt"; then
-              exit 0
-            fi
-            sleep 1
-          done
-          echo 'It did not start within 30 seconds'
-          exit 1
+          mkdir "vscode-reh-$TARGET"
+          tar -xzf "servers/$TARGET.tar.gz" -C "vscode-reh-$TARGET"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: servers-mac
-          path: vscode/.build/site-servers
-          if-no-files-found: error
-          retention-days: 1
+      - name: Install a browser
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: ''
+        run: |
+          npm install --no-save "playwright-core@$(node -p "require('./vscode/package.json').devDependencies['playwright-core']")"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+            npx playwright-core install --with-deps chromium
+          else
+            npx playwright-core install chromium
+          fi
+
+      - name: Check
+        working-directory: vscode
+        run: node site/check.ts
 
   # Before the site, which offers them
   release:
     name: Release the servers
-    needs: [version, linux, mac]
+    if: inputs.publish
+    needs: [version, check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -230,17 +259,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: servers-*
+          pattern: server-*
           path: servers
           merge-multiple: true
 
       - run: |
           ls -l servers
-          test -f servers/linux-x64.tar.gz && test -f servers/darwin-arm64.tar.gz
+          for target in win32-x64 win32-arm64 darwin-x64 darwin-arm64 linux-x64 linux-arm64; do
+            test -f "servers/$target.tar.gz"
+          done
           if gh release view "server-$COMMIT" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "server-$COMMIT" servers/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "server-$COMMIT" servers/*.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Servers of ${COMMIT:0:8}" --notes "What the command on the site downloads. Built from https://github.com/$SOURCE/commit/$COMMIT"
+            gh release create "server-$COMMIT" servers/*.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Servers of ${COMMIT:0:8}" --notes "The servers that connect a computer to $SITE_URL. The [README](https://github.com/$GITHUB_REPOSITORY#readme) tells how to use them. Built from https://github.com/$SOURCE/commit/$COMMIT"
           fi
 
   # The only job that may change the site
@@ -262,7 +293,7 @@ jobs:
 
       - name: Look at what is published
         run: |
-          test -f site/index.html && test -f site/connect.sh && test -f site/version.txt
+          test -f site/index.html && test -f site/connect.sh && test -f site/connect.ps1 && test -f site/version.txt
           du -sm site | tee /dev/stderr | awk '$1 > 1000 { print "GitHub Pages takes 1 GB at most"; exit 1 }'
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
@@ -272,3 +303,60 @@ jobs:
 
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # The commands of the README, as a user runs them
+  try:
+    name: Try the command on ${{ matrix.target }}
+    needs: [version, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *systems
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions: {}
+    env:
+      COMMIT: ${{ needs.version.outputs.commit }}
+    steps:
+      - name: Wait for the new site
+        shell: bash
+        run: |
+          for _ in $(seq 1 60); do
+            if [ "$(curl -fsSL "${SITE_URL}version.txt")" = "$COMMIT" ]; then
+              exit 0
+            fi
+            sleep 15
+          done
+          exit 1
+
+      - name: Try it in a terminal
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          (curl -fsSL "${SITE_URL}connect.sh" | sh) > printed.txt 2>&1 &
+          trap 'pkill -f site/start.ts' EXIT
+          for _ in $(seq 1 120); do
+            if grep -q '#connect=' printed.txt; then
+              echo 'It started'
+              exit 0
+            fi
+            sleep 2
+          done
+          cat printed.txt
+          exit 1
+
+      - name: Try it in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $server = Start-Process powershell -ArgumentList '-NoProfile', '-Command', "irm $($env:SITE_URL)connect.ps1 | iex" -RedirectStandardOutput printed.txt -RedirectStandardError problems.txt -NoNewWindow -PassThru
+          for ($i = 0; $i -lt 120; $i++) {
+            if (Select-String -Path printed.txt -Pattern '#connect=' -SimpleMatch -Quiet) {
+              Write-Host 'It started'
+              taskkill /pid $server.Id /t /f | Out-Null
+              exit 0
+            }
+            Start-Sleep -Seconds 2
+          }
+          Get-Content printed.txt, problems.txt
+          exit 1
