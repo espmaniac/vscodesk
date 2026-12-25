@@ -241,7 +241,7 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: ''
         run: |
-          npm install --no-save "playwright-core@$(node -p "require('./vscode/package.json').devDependencies['playwright-core']")"
+          npm install --no-save "playwright-core@$(node -p "require('./vscode/package.json').dependencies['playwright-core']")"
           if [ "$RUNNER_OS" = Linux ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
             npx playwright-core install --with-deps chromium
