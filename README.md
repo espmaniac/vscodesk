@@ -22,4 +22,4 @@ It downloads a server to `~/.vscodesk` the first time (about 80 MB), and prints 
 
 ## How it is published
 
-The code is in [espmaniac/vscode](https://github.com/espmaniac/vscode), a fork of [Code - OSS](https://github.com/microsoft/vscode) under the [MIT license](https://github.com/espmaniac/vscode/blob/main/LICENSE.txt). The [Publish](.github/workflows/publish.yml) workflow of this repository builds the site and the servers from one commit of it. Visual Studio Code is a product of Microsoft, which neither makes nor endorses this project.
+The code is in [espmaniac/vscode](https://github.com/espmaniac/vscode), a fork of [Code - OSS](https://github.com/microsoft/vscode) under the [MIT license](https://github.com/espmaniac/vscode/blob/main/LICENSE.txt). The [Publish](.github/workflows/publish.yml) workflow of this repository builds the site and the servers from one commit of it, and keeps the servers as [releases](https://github.com/espmaniac/vscodesk/releases). Visual Studio Code is a product of Microsoft, which neither makes nor endorses this project.

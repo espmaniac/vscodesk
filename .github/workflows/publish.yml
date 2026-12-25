@@ -1,4 +1,5 @@
-# Builds the editor and its servers from one commit of the fork, checks them, and publishes them as the site of this repository
+# Builds the editor and its servers from one commit of the fork, checks them, and publishes them: the servers as a release, from
+# where they download faster, and the editor as the site of this repository
 name: Publish
 
 on:
@@ -99,10 +100,31 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Put the site together
+      - name: Pack the server
+        run: node site/pack.ts
+
+      - name: Check that the packed server starts
         run: |
-          node site/pack.ts
+          mkdir "$RUNNER_TEMP/server"
+          tar -xzf .build/site-servers/*.tar.gz -C "$RUNNER_TEMP/server"
+          touch "$RUNNER_TEMP/started.txt"
+          HOME="$RUNNER_TEMP" "$RUNNER_TEMP/server/node" "$RUNNER_TEMP/server/site/start.ts" https://example.com/ > "$RUNNER_TEMP/started.txt" 2>&1 &
+          trap "kill $!" EXIT
+          for _ in $(seq 1 30); do
+            if grep -q '#connect=' "$RUNNER_TEMP/started.txt"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'It did not start within 30 seconds'
+          exit 1
+
+      - name: Put the site together
+        env:
+          SERVERS_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/server-${{ needs.version.outputs.commit }}
+        run: |
           node site/make.ts
+          grep -qF "servers=\"$SERVERS_URL\"" .build/site/connect.sh
 
       - name: Check the site
         run: |
@@ -115,6 +137,13 @@ jobs:
           name: site
           path: vscode/.build/site
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: servers-linux
+          path: vscode/.build/site-servers
           if-no-files-found: error
           retention-days: 1
 
@@ -165,6 +194,22 @@ jobs:
       - name: Pack the server
         run: node site/pack.ts
 
+      - name: Check that the packed server starts
+        run: |
+          mkdir "$RUNNER_TEMP/server"
+          tar -xzf .build/site-servers/*.tar.gz -C "$RUNNER_TEMP/server"
+          touch "$RUNNER_TEMP/started.txt"
+          HOME="$RUNNER_TEMP" "$RUNNER_TEMP/server/node" "$RUNNER_TEMP/server/site/start.ts" https://example.com/ > "$RUNNER_TEMP/started.txt" 2>&1 &
+          trap "kill $!" EXIT
+          for _ in $(seq 1 30); do
+            if grep -q '#connect=' "$RUNNER_TEMP/started.txt"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'It did not start within 30 seconds'
+          exit 1
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: servers-mac
@@ -172,10 +217,36 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Before the site, which offers them
+  release:
+    name: Release the servers
+    needs: [version, linux, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: servers-*
+          path: servers
+          merge-multiple: true
+
+      - run: |
+          ls -l servers
+          test -f servers/linux-x64.tar.gz && test -f servers/darwin-arm64.tar.gz
+          if gh release view "server-$COMMIT" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "server-$COMMIT" servers/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "server-$COMMIT" servers/*.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Servers of ${COMMIT:0:8}" --notes "What the command on the site downloads. Built from https://github.com/$SOURCE/commit/$COMMIT"
+          fi
+
   # The only job that may change the site
   publish:
     name: Publish
-    needs: [linux, mac]
+    needs: release
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -189,15 +260,9 @@ jobs:
           name: site
           path: site
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: servers-mac
-          path: site/servers
-
       - name: Look at what is published
         run: |
-          ls -l site/servers
-          test -f site/index.html && test -f site/connect.sh && test -f site/servers/linux-x64.tar.gz && test -f site/servers/darwin-arm64.tar.gz
+          test -f site/index.html && test -f site/connect.sh && test -f site/version.txt
           du -sm site | tee /dev/stderr | awk '$1 > 1000 { print "GitHub Pages takes 1 GB at most"; exit 1 }'
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
